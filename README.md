@@ -156,7 +156,7 @@ pip install ultralytics opencv-python flask requests
 4. **Jalankan Server Flask CCTV**:
 Jalankan Flask pada `0.0.0.0` port `5000` agar *streaming* MJPEG (`/video_feed`) dan statistik (`/api/stats`) dapat diakses oleh aplikasi mobile maupun web:
 ```bash
-flask --app app run --host=0.0.0.0 --port=5000
+py -m flask --app app run --host=0.0.0.0 --port=5000
 
 ```
 
