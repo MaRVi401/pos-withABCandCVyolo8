@@ -51,3 +51,8 @@ Route::get('/admin/stock-adjustments', function () {
 Route::get('/admin/customers', function () {
     return view('admin.customers');
 });
+
+// 11. Route Admin Product Correlations
+Route::get('/admin/correlations', function () {
+    return view('admin.product_corelation');
+});

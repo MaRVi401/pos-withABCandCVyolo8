@@ -32,7 +32,7 @@
                             <span class="text-base">🎉</span>
                             <div>
                                 <span class="font-bold"
-                                    x-text="'Paket Bundling ABC (' + activeBundle.discount_rate + ' Diskon)'"></span>
+                                    x-text="(activeBundle.source === 'korelasi' ? 'Paket Korelasi (' : 'Paket Bundling ABC (') + activeBundle.discount_rate + ' Diskon)'"></span>
                                 <p class="text-[11px] text-amber-700"
                                     x-text="activeBundle.fast_product.product_name + ' + ' + activeBundle.slow_product.product_name">
                                 </p>
@@ -233,6 +233,24 @@
 
                     initApp() {
                         this.fetchProducts();
+                        this.loadPendingBundle();
+                    },
+
+                    // Menerima paket yang dikirim dari halaman Korelasi Produk
+                    loadPendingBundle() {
+                        try {
+                            const raw = sessionStorage.getItem('pos_pending_bundle');
+                            if (!raw) return;
+
+                            sessionStorage.removeItem('pos_pending_bundle'); // sekali pakai
+                            const bundle = JSON.parse(raw);
+
+                            if (bundle && bundle.fast_product && bundle.slow_product) {
+                                this.activeBundle = bundle;
+                            }
+                        } catch (e) {
+                            sessionStorage.removeItem('pos_pending_bundle');
+                        }
                     },
 
                     async fetchProducts() {
@@ -247,6 +265,8 @@
                             const result = await res.json();
                             if (result.success) {
                                 this.products = result.data;
+                            } else {
+                                console.warn('Respons produk tidak sukses:', result);
                             }
                         } catch (e) {
                             console.error('Gagal mengambil produk:', e);
