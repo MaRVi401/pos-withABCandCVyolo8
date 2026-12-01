@@ -1,0 +1,74 @@
+services:
+  db:
+    image: mysql:8.0
+    container_name: pos_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: pos_db
+      MYSQL_ROOT_PASSWORD: secret
+    ports:
+      - "3306:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-psecret"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  laravel:
+    image: php:8.4-apache
+    container_name: pos_laravel
+    restart: unless-stopped
+    working_dir: /var/www/html
+    ports:
+      - "8000:80"
+    environment:
+      APP_URL: http://10.177.171.24:8000
+      DB_CONNECTION: mysql
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_DATABASE: pos_db
+      DB_USERNAME: root
+      DB_PASSWORD: secret
+    volumes:
+      - .:/var/www/html
+    command: >
+      sh -c "php -m | grep -qi pdo_mysql || docker-php-ext-install pdo_mysql &&
+      a2enmod rewrite &&
+      sed -i 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/000-default.conf &&
+      sed -i 's/AllowOverride None/AllowOverride All/g' /etc/apache2/apache2.conf &&
+      chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache &&
+      apache2-foreground"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  yolo-service:
+    image: python:3.11-slim
+    container_name: pos_yolo
+    restart: unless-stopped
+    working_dir: /app/yolo-service
+    ports:
+      - "5000:5000"
+    environment:
+      USE_GPU: "true"
+    volumes:
+      - ./yolo-service:/app/yolo-service
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command: >
+      sh -c "apt-get update && apt-get install -y --no-install-recommends libxcb1 libgl1 libglib2.0-0 && rm -rf /var/lib/apt/lists/* &&
+      pip install --no-cache-dir ultralytics opencv-python-headless flask flask-cors requests cap_from_youtube &&
+      python -c \"import os, torch; use_gpu = os.getenv('USE_GPU', 'true').lower() == 'true'; cuda_ok = torch.cuda.is_available(); name = torch.cuda.get_device_name(0) if cuda_ok else 'Tidak terdeteksi'; mode = 'RTX/GPU' if (use_gpu and cuda_ok) else 'CPU'; print(f'[YOLO-LOG] USE_GPU={use_gpu} | CUDA_AVAILABLE={cuda_ok} | DEVICE={name} | MODE={mode}')\" &&
+      python -m flask --app app run --host=0.0.0.0 --port=5000"
+    depends_on:
+      - laravel
+
+volumes:
+  db_data:
