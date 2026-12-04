@@ -6,49 +6,41 @@
 @section('content')
     <div class="h-[calc(100vh-8.5rem)] flex flex-col lg:flex-row gap-5" x-data="posApp()" x-init="initApp()">
 
-        <!-- KIRI: Katalog Produk & Search Bar -->
+        <!-- KIRI: Banner Paket Bundling & Katalog Produk -->
         <div class="flex-1 bg-white rounded-2xl border border-gray-200 shadow-sm flex flex-col overflow-hidden">
 
-            <div class="p-4 border-b border-gray-200 space-y-3 bg-slate-50/50">
-                <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
-                    <div class="relative flex-1 w-full">
-                        <span
-                            class="absolute inset-y-0 left-0 flex items-center pl-3.5 pointer-events-none text-gray-400">🔍</span>
-                        <input type="text" x-model="searchQuery" placeholder="Cari produk atau SKU..."
-                            class="w-full pl-10 pr-4 py-2.5 bg-white border border-gray-300 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 outline-none">
-                    </div>
-
-                    <button @click="loadABCBundle()" :disabled="loadingABC"
-                        class="w-full sm:w-auto bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs px-4 py-2.5 rounded-xl shadow-sm flex items-center justify-center gap-2 shrink-0 disabled:opacity-50">
-                        <span>🐝</span>
-                        <span x-text="loadingABC ? 'Memuat Promo...' : 'Terapkan Promo ABC'"></span>
-                    </button>
-                </div>
-
-                <template x-if="activeBundle">
+            <!-- Paket Bundling ABC: muncul setelah paket diterapkan dari halaman Smart Bundling (ABC) -->
+            <template x-if="activeBundle">
+                <div class="p-4 border-b border-gray-200 bg-slate-50/50">
                     <div
                         class="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between text-xs text-amber-900">
                         <div class="flex items-center gap-2">
                             <span class="text-base">🎉</span>
                             <div>
                                 <span class="font-bold"
-                                    x-text="(activeBundle.source === 'korelasi' ? 'Paket Korelasi (' : 'Paket Bundling ABC (') + activeBundle.discount_rate + ' Diskon)'"></span>
+                                    x-text="'Paket Bundling ABC (' + activeBundle.discount_rate + ' Diskon)'"></span>
                                 <p class="text-[11px] text-amber-700"
                                     x-text="activeBundle.fast_product.product_name + ' + ' + activeBundle.slow_product.product_name">
                                 </p>
                             </div>
                         </div>
 
-                        <!-- Tombol Tambah Paket (Disabled jika stok habis) -->
-                        <button @click="addBundleToCart()" :disabled="!isBundleAvailable"
-                            :class="isBundleAvailable ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-sm' :
-                                'bg-gray-300 text-gray-500 cursor-not-allowed'"
-                            class="font-bold px-3 py-1.5 rounded-lg text-[11px] transition-all">
-                            <span x-text="isBundleAvailable ? '+ Tambah Paket' : '⚠️ Stok Habis'"></span>
-                        </button>
+                        <div class="flex items-center gap-2">
+                            <!-- Tombol Tambah Paket (Disabled jika stok habis) -->
+                            <button @click="addBundleToCart()" :disabled="!isBundleAvailable"
+                                :class="isBundleAvailable ? 'bg-amber-600 hover:bg-amber-700 text-white shadow-sm' :
+                                    'bg-gray-300 text-gray-500 cursor-not-allowed'"
+                                class="font-bold px-3 py-1.5 rounded-lg text-[11px] transition-all">
+                                <span x-text="isBundleAvailable ? '+ Tambah Paket' : '⚠️ Stok Habis'"></span>
+                            </button>
+
+                            <!-- Lepas paket dari kasir -->
+                            <button @click="clearBundle()" title="Lepas paket dari kasir"
+                                class="text-amber-700 hover:text-red-600 font-bold text-sm px-1">✕</button>
+                        </div>
                     </div>
-                </template>
-            </div>
+                </div>
+            </template>
 
             <div class="flex-1 overflow-y-auto p-4">
                 <div x-show="loadingProducts"
@@ -221,9 +213,7 @@
                 return {
                     products: [],
                     cart: [],
-                    searchQuery: '',
                     loadingProducts: false,
-                    loadingABC: false,
                     activeBundle: null,
                     discountAmount: 0,
                     showModal: false,
@@ -233,24 +223,32 @@
 
                     initApp() {
                         this.fetchProducts();
-                        this.loadPendingBundle();
+                        this.loadStoredBundle();
                     },
 
-                    // Menerima paket yang dikirim dari halaman Korelasi Produk
-                    loadPendingBundle() {
+                    // Paket dari halaman Smart Bundling (ABC) disimpan di localStorage
+                    // sehingga tetap ada setelah halaman di-refresh.
+                    loadStoredBundle() {
                         try {
-                            const raw = sessionStorage.getItem('pos_pending_bundle');
+                            const raw = localStorage.getItem('pos_active_bundle');
                             if (!raw) return;
 
-                            sessionStorage.removeItem('pos_pending_bundle'); // sekali pakai
                             const bundle = JSON.parse(raw);
 
                             if (bundle && bundle.fast_product && bundle.slow_product) {
                                 this.activeBundle = bundle;
+                            } else {
+                                localStorage.removeItem('pos_active_bundle');
                             }
                         } catch (e) {
-                            sessionStorage.removeItem('pos_pending_bundle');
+                            localStorage.removeItem('pos_active_bundle');
                         }
+                    },
+
+                    // Lepas paket dari kasir (juga menghapusnya dari penyimpanan)
+                    clearBundle() {
+                        this.activeBundle = null;
+                        localStorage.removeItem('pos_active_bundle');
                     },
 
                     async fetchProducts() {
@@ -275,13 +273,9 @@
                         }
                     },
 
+                    // Katalog menampilkan semua produk (fitur pencarian sudah dihapus)
                     get filteredProducts() {
-                        if (!this.searchQuery) return this.products;
-                        const q = this.searchQuery.toLowerCase();
-                        return this.products.filter(p =>
-                            p.product_name.toLowerCase().includes(q) ||
-                            p.sku.toLowerCase().includes(q)
-                        );
+                        return this.products;
                     },
 
                     addToCart(product) {
@@ -323,7 +317,6 @@
                     clearCart() {
                         this.cart = [];
                         this.discountAmount = 0;
-                        this.activeBundle = null;
                     },
 
                     get subtotal() {
@@ -351,28 +344,6 @@
                         return fastStock > 0 && slowStock > 0;
                     },
 
-                    async loadABCBundle() {
-                        this.loadingABC = true;
-                        const token = localStorage.getItem('auth_token');
-                        try {
-                            const res = await fetch('/api/v1/abc/generate-bundle', {
-                                headers: {
-                                    'Authorization': token ? `Bearer ${token}` : ''
-                                }
-                            });
-                            const result = await res.json();
-                            if (result.success) {
-                                this.activeBundle = result.data;
-                            } else {
-                                alert(result.message || 'Gagal memuat rekomendasi promo.');
-                            }
-                        } catch (e) {
-                            alert('Gagal terhubung ke modul ABC.');
-                        } finally {
-                            this.loadingABC = false;
-                        }
-                    },
-
                     addBundleToCart() {
                         if (!this.activeBundle) return;
 
@@ -396,7 +367,7 @@
                         // Cek apakah ketersediaan sisa stok CUKUP untuk menambah 1 paket bundling lagi
                         if ((currentFastQty + 1 > fast.stock_quantity) || (currentSlowQty + 1 > slow.stock_quantity)) {
                             alert(
-                                'Gagal menambah paket! Stok salah satu atau kedua produk bundling sudah tidak mencukupi. Silakan tekan tombol "Terapkan Promo ABC" untuk meregenerasi paket promo baru.');
+                                'Gagal menambah paket! Stok salah satu atau kedua produk bundling sudah tidak mencukupi. Silakan buat ulang paket di halaman Smart Bundling (ABC).');
                             return;
                         }
 

@@ -68,10 +68,10 @@
                 <h3 class="text-sm font-bold text-gray-800 uppercase tracking-wider">Kombinasi Produk Hasil Swarm Intelligence</h3>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <!-- Produk Fast Moving -->
+                    <!-- Produk Pertama (mode otomatis: Fast Moving) -->
                     <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 relative overflow-hidden">
-                        <span class="absolute top-3 right-3 text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
-                            Fast Moving
+                        <span class="absolute top-3 right-3 text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full"
+                            x-text="isManual ? 'Korelasi' : 'Fast Moving'">
                         </span>
                         <p class="text-xs text-slate-400 font-bold uppercase">Produk Penopang</p>
                         <h4 class="font-bold text-slate-800 text-base mt-1" x-text="bundle?.fast_product?.product_name"></h4>
@@ -89,12 +89,13 @@
                         </div>
                     </div>
 
-                    <!-- Produk Slow Moving -->
+                    <!-- Produk Kedua (mode otomatis: Slow Moving) -->
                     <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 relative overflow-hidden">
-                        <span class="absolute top-3 right-3 text-[10px] font-bold uppercase bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">
-                            Slow Moving
+                        <span class="absolute top-3 right-3 text-[10px] font-bold uppercase bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full"
+                            x-text="isManual ? 'Korelasi' : 'Slow Moving'">
                         </span>
-                        <p class="text-xs text-slate-400 font-bold uppercase">Produk Cuci Gudang</p>
+                        <p class="text-xs text-slate-400 font-bold uppercase"
+                            x-text="isManual ? 'Produk Pendamping' : 'Produk Cuci Gudang'"></p>
                         <h4 class="font-bold text-slate-800 text-base mt-1" x-text="bundle?.slow_product?.product_name"></h4>
                         <div class="mt-4 flex justify-between items-end">
                             <div>
@@ -168,14 +169,48 @@
 
 @push('scripts')
     <script>
+        // Kunci penyimpanan (harus sama dengan halaman Korelasi Produk dan halaman Kasir)
+        const ABC_PAIRS_KEY = 'abc_selected_pairs'; // korelasi dari halaman Korelasi Produk
+        const POS_BUNDLE_KEY = 'pos_active_bundle'; // paket yang dibaca halaman Kasir (POS)
+
         function abcAnalyticsApp() {
             return {
                 bundle: null,
                 loading: false,
                 errorMessage: '',
 
+                // Korelasi dari halaman Korelasi Produk: [{a, b}].
+                // Kosong = mode otomatis (perhitungan ABC seperti biasa).
+                selectedPairs: [],
+                mode: 'auto', // 'manual' jika hasil berasal dari korelasi produk
+
+                get isManual() {
+                    return this.mode === 'manual';
+                },
+
                 initApp() {
+                    this.loadSelectedPairs();
                     this.generateABC();
+                },
+
+                // Ambil korelasi yang dikirim dari halaman Korelasi Produk.
+                // Sekali pakai: langsung dihapus dari penyimpanan, sehingga membuka halaman ini
+                // lagi dari menu (tanpa lewat halaman Korelasi) kembali memakai mode otomatis.
+                loadSelectedPairs() {
+                    try {
+                        const raw = localStorage.getItem(ABC_PAIRS_KEY);
+                        localStorage.removeItem(ABC_PAIRS_KEY);
+
+                        const list = raw ? JSON.parse(raw) : [];
+                        this.selectedPairs = Array.isArray(list) ?
+                            list.filter(p => p && Number(p.a) > 0 && Number(p.b) > 0 && Number(p.a) !== Number(p.b))
+                            .map(p => ({
+                                a: Number(p.a),
+                                b: Number(p.b)
+                            })) : [];
+                    } catch (e) {
+                        this.selectedPairs = [];
+                    }
                 },
 
                 async generateABC() {
@@ -183,8 +218,17 @@
                     this.errorMessage = '';
                     const token = localStorage.getItem('auth_token');
 
+                    // Ada korelasi dari halaman Korelasi Produk -> kirim sebagai pairs[].
+                    // Tidak ada -> tanpa parameter, ABC berjalan otomatis seperti biasa.
+                    const usingPairs = this.selectedPairs.length > 0;
+                    const params = new URLSearchParams();
+                    this.selectedPairs.forEach(p => {
+                        params.append('pairs[]', Math.min(p.a, p.b) + '-' + Math.max(p.a, p.b));
+                    });
+                    const query = params.toString();
+
                     try {
-                        const response = await fetch('/api/v1/abc/generate-bundle', {
+                        const response = await fetch('/api/v1/abc/generate-bundle' + (query ? '?' + query : ''), {
                             headers: {
                                 'Accept': 'application/json',
                                 'Authorization': token ? `Bearer ${token}` : ''
@@ -193,8 +237,21 @@
                         const result = await response.json();
 
                         if (result.success) {
-                            this.bundle = result.data;
+                            const serverMode = (result.meta && result.meta.mode) || 'auto';
+
+                            if (usingPairs && serverMode !== 'manual') {
+                                // Server mengembalikan hasil otomatis padahal korelasi dikirim.
+                                // Hasil otomatis tidak ditampilkan sebagai hasil korelasi.
+                                this.bundle = null;
+                                this.mode = 'auto';
+                                this.errorMessage = 'Korelasi produk belum bisa dihitung oleh server. ' +
+                                    'Pastikan ABCController.php dan ManualBundleService.php versi terbaru sudah terpasang.';
+                            } else {
+                                this.bundle = result.data;
+                                this.mode = serverMode;
+                            }
                         } else {
+                            if (usingPairs) this.bundle = null;
                             this.errorMessage = result.message || 'Gagal memproses data lebah.';
                         }
                     } catch (error) {
@@ -207,7 +264,19 @@
 
                 applyBundleToPOS() {
                     if (!this.bundle) return;
+
+                    // Simpan paket agar dibaca halaman Kasir dan tetap ada setelah halaman di-refresh
+                    try {
+                        localStorage.setItem(POS_BUNDLE_KEY, JSON.stringify(this.bundle));
+                    } catch (e) {
+                        alert('Browser menolak menyimpan paket. Paket tidak bisa dikirim ke Kasir.');
+                        return;
+                    }
+
                     alert("Paket promo " + this.bundle.fast_product.product_name + " + " + this.bundle.slow_product.product_name + " berhasil diaktifkan untuk Kasir!");
+
+                    // Lanjut ke halaman Kasir (POS)
+                    window.location.href = '/admin/pos';
                 }
             }
         }
