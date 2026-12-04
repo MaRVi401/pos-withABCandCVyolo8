@@ -3,228 +3,107 @@
 namespace App\Services;
 
 use App\Models\Product;
+use App\Models\PromoBundle;
+use App\Models\PromoBundleItem;
+use Illuminate\Support\Facades\DB;
+use Exception;
 
-/**
- * Menghitung statistik paket (diskon, profit, fitness) untuk pasangan produk
- * yang dipilih manual di halaman Korelasi Produk.
- *
- * Rumus dan bobot fitness SAMA dengan ABCService supaya hasilnya sebanding.
- * ABCService sendiri tidak diubah: perhitungan otomatis tetap berjalan di sana,
- * dan service ini hanya dipakai bila ada pasangan yang dikirim.
- */
 class ManualBundleService
 {
-    private int $maxIter = 50;
-
-    private const W_CORRELATION = 0.60;
-    private const W_URGENCY     = 0.25;
-    private const W_MARGIN      = 0.10;
-    private const W_ATTRACTIVE  = 0.05;
-
-    private const COLUMNS = ['product_id', 'product_name', 'buy_price', 'sell_price', 'stock_quantity'];
-
-    protected ProductCorrelationService $correlationService;
-
-    public function __construct(ProductCorrelationService $correlationService)
-    {
-        $this->correlationService = $correlationService;
-    }
-
     /**
-     * @param array $rawPairs daftar string "idA-idB", mis. ["1-7", "2-7"]
+     * Menghitung preview profit & margin lengkap untuk custom bundle
      */
-    public function optimizePairs(array $rawPairs): array
+    public function calculateCustomBundleMetrics(array $items, float $bundlePrice): array
     {
-        $pairs = $this->normalizePairs($rawPairs);
+        $normalTotal = 0;
+        $costTotal = 0;
+        $maxAvailableStock = PHP_INT_MAX;
+        $resolvedItems = [];
 
-        if (empty($pairs)) {
-            return [
-                'success' => false,
-                'message' => 'Pasangan produk yang dikirim tidak valid.',
-            ];
-        }
+        foreach ($items as $item) {
+            $product = Product::findOrFail($item['product_id']);
+            $qty = max(1, (int) ($item['quantity'] ?? 1));
 
-        // Ambang 0: pasangan yang pernah dibeli bersamaan tetap mendapat statistik korelasi
-        $correlations = $this->correlationService->getCorrelationMap(0.0, 0.0, 0.0);
-
-        [$candidates, $skipped] = $this->buildCandidates($pairs, $correlations);
-
-        if (empty($candidates)) {
-            return [
-                'success' => false,
-                'message' => 'Tidak ada pasangan terpilih yang bisa dihitung. ' . implode(' ', $skipped),
-            ];
-        }
-
-        // Normalisasi skor korelasi terhadap support tertinggi di antara kandidat
-        $maxSupport = 0.0;
-        foreach ($candidates as $cand) {
-            if ($cand['corr'] !== null) {
-                $maxSupport = max($maxSupport, $cand['corr']['support']);
+            if ($product->stock_quantity < $qty) {
+                throw new Exception("Stok produk '{$product->name}' tidak mencukupi (Tersedia: {$product->stock_quantity}).");
             }
-        }
 
-        $best = null;
-        $bestFitness = -INF;
+            $possibleBundles = intdiv($product->stock_quantity, $qty);
+            $maxAvailableStock = min($maxAvailableStock, $possibleBundles);
 
-        for ($iter = 0; $iter < $this->maxIter; $iter++) {
-            foreach ($candidates as $cand) {
-                $fast = $cand['fast'];
-                $slow = $cand['slow'];
-                $corr = $cand['corr'];
+            $subPrice = $product->price * $qty;
+            $subCost = ($product->cost_price ?? 0) * $qty;
 
-                $normalPrice = (float) $fast->sell_price + (float) $slow->sell_price;
-                $totalBuyPrice = (float) $fast->buy_price + (float) $slow->buy_price;
+            $normalTotal += $subPrice;
+            $costTotal += $subCost;
 
-                $discountRate = mt_rand(5, 15) / 100;
-                $discountAmount = $normalPrice * $discountRate;
-                $promoPrice = $normalPrice - $discountAmount;
-
-                $profit = $promoPrice - $totalBuyPrice;
-
-                if ($profit <= 0) {
-                    continue;
-                }
-
-                $correlationScore = ($corr !== null && $maxSupport > 0) ? $corr['support'] / $maxSupport : 0.0;
-                $urgencyScore     = max(0, min(1, (100 - $slow->stock_quantity) / 100));
-                $marginScore      = $profit / $promoPrice;
-                $attractiveness   = ($discountRate >= 0.08) ? 1.0 : 0.0;
-
-                $fitness = (self::W_CORRELATION * $correlationScore)
-                    + (self::W_URGENCY * $urgencyScore)
-                    + (self::W_MARGIN * $marginScore)
-                    + (self::W_ATTRACTIVE * $attractiveness);
-
-                if ($fitness > $bestFitness) {
-                    $bestFitness = $fitness;
-                    $best = [
-                        'fast_product' => [
-                            'product_id'   => $fast->product_id,
-                            'product_name' => $fast->product_name,
-                            'sell_price'   => (float) $fast->sell_price,
-                            'stock'        => $fast->stock_quantity,
-                        ],
-                        'slow_product' => [
-                            'product_id'   => $slow->product_id,
-                            'product_name' => $slow->product_name,
-                            'sell_price'   => (float) $slow->sell_price,
-                            'stock'        => $slow->stock_quantity,
-                        ],
-                        'normal_price'     => (float) $normalPrice,
-                        'discount_rate'    => ($discountRate * 100) . '%',
-                        'discount_amount'  => (float) $discountAmount,
-                        'promo_price'      => (float) $promoPrice,
-                        'estimated_profit' => (float) $profit,
-                        'correlation'      => $corr, // null jika pasangan belum pernah dibeli bersamaan
-                        'reason'           => $this->buildReason($fast->product_name, $slow->product_name, $corr),
-                        'fitness_score'    => round($fitness * 100, 2), // skala 0-100
-                    ];
-                }
-            }
-        }
-
-        if (!$best) {
-            return [
-                'success' => false,
-                'message' => 'Semua pasangan terpilih tidak menguntungkan pada diskon 5-15% (harga paket di bawah modal).',
+            $resolvedItems[] = [
+                'product_id' => $product->id,
+                'name' => $product->name,
+                'stock' => $product->stock_quantity,
+                'quantity' => $qty,
+                'unit_price' => (float) $product->price,
+                'unit_cost' => (float) ($product->cost_price ?? 0),
+                'subtotal_price' => $subPrice,
+                'subtotal_cost' => $subCost,
             ];
         }
+
+        $discountNominal = max(0, $normalTotal - $bundlePrice);
+        $discountPercent = $normalTotal > 0 ? round(($discountNominal / $normalTotal) * 100, 2) : 0;
+        $netProfit = $bundlePrice - $costTotal;
+        $marginPercent = $bundlePrice > 0 ? round(($netProfit / $bundlePrice) * 100, 2) : 0;
+        $roiPercent = $costTotal > 0 ? round(($netProfit / $costTotal) * 100, 2) : 0;
 
         return [
-            'success' => true,
-            'data'    => $best,
-            'meta'    => [
-                'mode'                => 'manual', // pasangan dari halaman Korelasi Produk
-                'correlation_matched' => $best['correlation'] !== null,
-                'total_candidates'    => count($candidates),
-                'skipped'             => $skipped,
-            ],
+            'items' => $resolvedItems,
+            'normal_price' => $normalTotal,
+            'total_cost' => $costTotal,
+            'bundle_price' => $bundlePrice,
+            'discount_nominal' => $discountNominal,
+            'discount_percent' => $discountPercent,
+            'net_profit' => $netProfit,
+            'margin_percent' => $marginPercent,
+            'roi_percent' => $roiPercent,
+            'max_bundle_stock' => $maxAvailableStock === PHP_INT_MAX ? 0 : $maxAvailableStock,
+            'is_profitable' => $netProfit > 0,
         ];
     }
 
     /**
-     * Bentuk kandidat dari pasangan terpilih.
-     * Produk dengan stok lebih banyak menjadi penopang, yang lebih sedikit menjadi pendamping.
-     *
-     * @return array [candidates, skipped]
+     * Menyimpan Custom Bundle dari Kasir / Admin ke database
      */
-    private function buildCandidates(array $pairs, array $correlations): array
+    public function createCustomBundle(string $name, array $items, float $bundlePrice, ?string $description = null): PromoBundle
     {
-        $ids = array_unique(array_merge(...$pairs));
-
-        $products = Product::select(self::COLUMNS)
-            ->whereIn('product_id', $ids)
-            ->get()
-            ->keyBy('product_id');
-
-        $candidates = [];
-        $skipped = [];
-
-        foreach ($pairs as [$a, $b]) {
-            $p1 = $products->get($a);
-            $p2 = $products->get($b);
-
-            if (!$p1 || !$p2) {
-                $skipped[] = "Produk #{$a} atau #{$b} tidak ditemukan.";
-                continue;
-            }
-
-            if ($p1->stock_quantity <= 0 || $p2->stock_quantity <= 0) {
-                $skipped[] = "{$p1->product_name} + {$p2->product_name}: stok habis.";
-                continue;
-            }
-
-            [$fast, $slow] = $p1->stock_quantity >= $p2->stock_quantity ? [$p1, $p2] : [$p2, $p1];
-
-            $candidates[] = [
-                'fast' => $fast,
-                'slow' => $slow,
-                'corr' => $correlations[min($a, $b) . '-' . max($a, $b)] ?? null,
-            ];
+        if (count($items) < 2) {
+            throw new Exception('Custom bundle minimal harus terdiri dari 2 produk.');
         }
 
-        return [$candidates, $skipped];
-    }
+        $metrics = $this->calculateCustomBundleMetrics($items, $bundlePrice);
 
-    /**
-     * Ubah ["1-7", "7-1", "2-7"] menjadi [[1,7],[2,7]] (tanpa duplikat, id kecil dulu).
-     */
-    private function normalizePairs(array $raw): array
-    {
-        $pairs = [];
-
-        foreach ($raw as $item) {
-            if (!preg_match('/^(\d+)-(\d+)$/', trim((string) $item), $m)) {
-                continue;
-            }
-
-            $a = (int) $m[1];
-            $b = (int) $m[2];
-
-            if ($a <= 0 || $b <= 0 || $a === $b) {
-                continue;
-            }
-
-            $pairs[min($a, $b) . '-' . max($a, $b)] = [min($a, $b), max($a, $b)];
+        if (!$metrics['is_profitable']) {
+            throw new Exception('Harga bundle lebih rendah atau sama dengan total modal (HPP). Keuntungan harus positif.');
         }
 
-        return array_values($pairs);
-    }
+        return DB::transaction(function () use ($name, $bundlePrice, $description, $metrics) {
+            $bundle = PromoBundle::create([
+                'name' => $name,
+                'description' => $description ?? "Custom Bundle (Hemat Rp " . number_format($metrics['discount_nominal'], 0, ',', '.') . ")",
+                'bundle_price' => $bundlePrice,
+                'original_price' => $metrics['normal_price'],
+                'is_active' => true,
+                'type' => 'custom', // Penanda bahwa ini dibuat manual oleh kasir/admin
+            ]);
 
-    private function buildReason(string $nameA, string $nameB, ?array $corr): string
-    {
-        if ($corr === null) {
-            return "{$nameA} + {$nameB} dipasangkan manual (belum ada data transaksi yang membeli keduanya bersamaan).";
-        }
+            foreach ($metrics['items'] as $item) {
+                PromoBundleItem::create([
+                    'promo_bundle_id' => $bundle->id,
+                    'product_id' => $item['product_id'],
+                    'quantity' => $item['quantity'],
+                ]);
+            }
 
-        return sprintf(
-            '%s + %s dibeli bersamaan di %s%% transaksi (peluang beli bersama %s%%, lift %s).',
-            $nameA,
-            $nameB,
-            round($corr['support'] * 100, 1),
-            round($corr['confidence'] * 100),
-            round($corr['lift'], 2)
-        );
+            return $bundle->load('items.product');
+        });
     }
 }
